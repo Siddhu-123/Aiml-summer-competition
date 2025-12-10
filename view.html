@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>GLB Viewer</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <style>
+    body { margin: 0; background: #222; overflow: hidden; font-family: sans-serif; }
+    #drop-zone {
+      position: absolute; top: 20px; left: 20px; 
+      padding: 15px 25px; border: 2px dashed #666; border-radius: 8px;
+      color: #aaa; background: rgba(0,0,0,0.5); z-index: 10;
+      transition: all 0.2s;
+    }
+    #drop-zone.hover { border-color: #fff; color: #fff; background: rgba(255,255,255,0.1); }
+  </style>
+</head>
+<body>
+
+<div id="drop-zone">Drag & Drop model.glb here</div>
+
+<script type="importmap">
+  {
+    "imports": {
+      "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+      "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+    }
+  }
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x333333);
+
+const camera = new THREE.PerspectiveCamera(45, window.innerWidth/window.innerHeight, 0.01, 10000);
+camera.position.set(0, 50, 100);
+
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.shadowMap.enabled = true;
+document.body.appendChild(renderer.domElement);
+
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+
+// Lights
+scene.add(new THREE.AmbientLight(0xffffff, 0.6));
+const dirLight = new THREE.DirectionalLight(0xffffff, 2);
+dirLight.position.set(100, 200, 100);
+scene.add(dirLight);
+
+// Drag & Drop Logic
+const dropZone = document.getElementById('drop-zone');
+
+document.body.addEventListener('dragover', (e) => { e.preventDefault(); dropZone.classList.add('hover'); });
+document.body.addEventListener('dragleave', (e) => { e.preventDefault(); dropZone.classList.remove('hover'); });
+document.body.addEventListener('drop', (e) => {
+  e.preventDefault();
+  dropZone.classList.remove('hover');
+  
+  const file = e.dataTransfer.files[0];
+  if(!file) return;
+  
+  dropZone.textContent = "Loading " + file.name + "...";
+  
+  const url = URL.createObjectURL(file);
+  const loader = new GLTFLoader();
+  
+  loader.load(url, (gltf) => {
+    scene.clear();
+    scene.add(new THREE.AmbientLight(0xffffff, 0.6));
+    scene.add(dirLight);
+    
+    const mesh = gltf.scene;
+    scene.add(mesh);
+    
+    // Auto Center
+    const box = new THREE.Box3().setFromObject(mesh);
+    const center = box.getCenter(new THREE.Vector3());
+    const size = box.getSize(new THREE.Vector3());
+    
+    // Move mesh so center is at 0,0,0
+    mesh.position.sub(center);
+    
+    // Move camera back to fit object
+    const maxDim = Math.max(size.x, size.y, size.z);
+    camera.position.set(0, maxDim, maxDim * 1.5);
+    camera.lookAt(0, 0, 0);
+    controls.target.set(0,0,0);
+    
+    dropZone.style.display = 'none';
+  });
+});
+
+function animate() {
+  requestAnimationFrame(animate);
+  controls.update();
+  renderer.render(scene, camera);
+}
+animate();
+
+window.onresize = () => {
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  camera.aspect = window.innerWidth/window.innerHeight;
+  camera.updateProjectionMatrix();
+};
+</script>
+</body>
+</html>

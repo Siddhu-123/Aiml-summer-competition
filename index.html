@@ -1,0 +1,317 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Directional Clamp 3D Viewer</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <style>
+    body { margin: 0; overflow: hidden; font-family: sans-serif; background: #f0f0f0; }
+    
+    #ui {
+      position: absolute; top: 10px; left: 10px; width: 280px;
+      background: rgba(255, 255, 255, 0.95); padding: 15px; 
+      border: 1px solid #999; border-radius: 4px;
+      box-shadow: 2px 2px 10px rgba(0,0,0,0.2); z-index: 10;
+      max-height: 95vh; overflow-y: auto;
+    }
+    
+    h3 { margin: 0 0 10px 0; font-size: 14px; text-transform: uppercase; border-bottom: 2px solid #555; padding-bottom:5px; color:#333; }
+    label { display: block; font-size: 12px; margin-top: 10px; font-weight: bold; color: #444; }
+    .hint { font-size: 10px; color: #666; font-weight: normal; margin-bottom: 4px; font-style: italic;}
+    
+    input[type=file] { margin-top: 4px; font-size: 11px; width: 100%; }
+    input[type=range] { width: 100%; margin: 0; cursor: pointer; }
+    
+    button {
+      width: 100%; padding: 8px; margin-top: 15px;
+      background: #444; color: white; border: none; 
+      cursor: pointer; font-weight: bold; text-transform: uppercase;
+    }
+    button:hover { background: #000; }
+    
+    #status { margin-top: 10px; font-size: 11px; color: #444; font-weight: bold; text-align: center; }
+    
+    .row { display: flex; align-items: center; margin-top: 6px; justify-content: space-between; }
+    .row label { margin: 0; cursor: pointer; }
+    .row input { width: auto; cursor: pointer; }
+    
+    .group-box { border: 1px solid #ddd; padding: 8px; margin-top: 8px; border-radius: 4px; background: #fafafa; }
+  </style>
+</head>
+<body>
+
+<div id="ui">
+  <h3>Directional 3D Viewer</h3>
+  
+  <label>1. RGB Image (Texture)</label>
+  <input type="file" id="rgbFile" accept="image/*">
+
+  <label>2. Depth Image (Height)</label>
+  <input type="file" id="depthFile" accept="image/*">
+
+  <div class="group-box">
+    <label style="margin-top:0; color:#d00;">Edge Flattening</label>
+    <div class="hint">Check the box that fixes your specific artifact.</div>
+    
+    <div class="row">
+      <label for="flattenHigh">Flatten Peaks (Up)</label>
+      <input type="checkbox" id="flattenHigh" checked>
+    </div>
+    <div class="row">
+      <label for="flattenLow">Flatten Valleys (Down)</label>
+      <input type="checkbox" id="flattenLow">
+    </div>
+
+    <label>Strictness (Max Jump)</label>
+    <input type="range" id="jumpSlider" min="1" max="50" value="15" step="1">
+    <span id="jumpVal" style="font-size:10px;">Limit: 15%</span>
+  </div>
+
+  <div class="row" style="margin-top:15px;">
+    <label for="invertDepth">Invert Depth</label>
+    <input type="checkbox" id="invertDepth" checked>
+  </div>
+
+  <label>Z Scale (Height)</label>
+  <input type="range" id="zScale" min="0" max="600" value="200">
+
+  <label>Resolution (Step)</label>
+  <input type="range" id="stepRange" min="1" max="12" value="4" step="1">
+
+  <button id="buildBtn">Build 3D Plot</button>
+  <div id="status">Waiting for data...</div>
+</div>
+
+<script type="importmap">
+  {
+    "imports": {
+      "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+      "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+    }
+  }
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+let rgbImg = null;
+let depthImg = null;
+let mesh = null;
+
+// --- 1. Scene Setup ---
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0xf0f0f0); 
+
+const camera = new THREE.PerspectiveCamera(45, window.innerWidth/window.innerHeight, 0.1, 10000);
+camera.position.set(400, 600, 500); 
+
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.shadowMap.enabled = true;
+document.body.appendChild(renderer.domElement);
+
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+
+// Grid & Axes
+const gridHelper = new THREE.GridHelper(1000, 20, 0x888888, 0xcccccc);
+scene.add(gridHelper);
+const axesHelper = new THREE.AxesHelper(100);
+scene.add(axesHelper);
+
+// Lighting
+const ambientLight = new THREE.AmbientLight(0xffffff, 0.7);
+scene.add(ambientLight);
+const dirLight = new THREE.DirectionalLight(0xffffff, 0.8);
+dirLight.position.set(200, 500, 300);
+scene.add(dirLight);
+
+// --- 2. Update Labels ---
+document.getElementById('jumpSlider').oninput = (e) => {
+  document.getElementById('jumpVal').innerText = "Limit: " + e.target.value + "%";
+};
+
+// --- 3. Image Loading ---
+const loadFile = (file) => new Promise((res) => {
+  const r = new FileReader();
+  r.onload = e => { 
+    const i = new Image(); 
+    i.onload = () => res(i); 
+    i.src = e.target.result; 
+  };
+  r.readAsDataURL(file);
+});
+
+const getPixelData = (img, w, h) => {
+  const c = document.createElement('canvas'); c.width = w; c.height = h;
+  const ctx = c.getContext('2d'); ctx.drawImage(img, 0, 0, w, h);
+  return ctx.getImageData(0, 0, w, h).data;
+};
+
+// --- 4. Robust Range ---
+function getRobustRange(data) {
+  let min = 255, max = 0;
+  const hist = new Uint32Array(256);
+  let total = 0;
+  for(let i=0; i<data.length; i+=4) {
+    hist[data[i]]++;
+    total++;
+  }
+  // Standard clip (2% outliers)
+  const clip = total * 0.02; 
+  
+  let count = 0;
+  for(let i=0; i<256; i++) {
+    count += hist[i];
+    if(count > clip) { min = i; break; }
+  }
+  
+  count = 0;
+  for(let i=255; i>=0; i--) {
+    count += hist[i];
+    if(count > clip) { max = i; break; }
+  }
+  return { min, max };
+}
+
+// --- 5. Main Build Logic ---
+async function buildMesh() {
+  if (!rgbImg || !depthImg) {
+    document.getElementById('status').innerText = "Please upload both images.";
+    return;
+  }
+  document.getElementById('status').innerText = "Processing...";
+  await new Promise(r => setTimeout(r, 10)); 
+
+  if (mesh) { 
+    scene.remove(mesh); 
+    mesh.geometry.dispose(); 
+    mesh.material.dispose(); 
+  }
+
+  const W = rgbImg.width;
+  const H = rgbImg.height;
+  
+  // Settings
+  const step = parseInt(document.getElementById('stepRange').value);
+  const zMult = parseFloat(document.getElementById('zScale').value); 
+  const invert = document.getElementById('invertDepth').checked;
+  const jumpLimit = parseInt(document.getElementById('jumpSlider').value) / 100.0;
+  
+  // Directional Flags
+  const flattenHigh = document.getElementById('flattenHigh').checked;
+  const flattenLow = document.getElementById('flattenLow').checked;
+
+  // Data
+  const depthData = getPixelData(depthImg, W, H);
+  const { min, max } = getRobustRange(depthData);
+  const range = (max - min) || 1;
+
+  const vertices = [];
+  const uvs = [];
+  const indices = [];
+
+  const cols = Math.floor(W / step);
+  const rows = Math.floor(H / step);
+
+  // HEIGHT CALCULATION PASS
+  const heights = new Float32Array(cols * rows);
+
+  for (let y = 0; y < rows; y++) {
+    for (let x = 0; x < cols; x++) {
+      const px = x * step;
+      const py = y * step;
+      const idx = (py * W + px) * 4;
+      
+      let val = depthData[idx];
+      if (val < min) val = min;
+      if (val > max) val = max;
+      
+      let z = (val - min) / range;
+      if (invert) z = 1.0 - z;
+
+      // --- DIRECTIONAL CLAMP LOGIC ---
+      if (x > 0) {
+        const leftZ = heights[y * cols + (x - 1)];
+        const diff = z - leftZ; // Positive = Going UP, Negative = Going DOWN
+
+        // 1. Flatten Peaks (Going UP too fast)
+        if (flattenHigh && diff > jumpLimit) {
+           z = leftZ + (jumpLimit * 0.1); // Clamp to neighbor (soft limit)
+        }
+        
+        // 2. Flatten Valleys (Going DOWN too fast)
+        if (flattenLow && diff < -jumpLimit) {
+           z = leftZ - (jumpLimit * 0.1); // Clamp to neighbor (soft limit)
+        }
+      }
+
+      heights[y * cols + x] = z;
+    }
+  }
+
+  // MESH CONSTRUCTION PASS
+  for (let y = 0; y < rows; y++) {
+    for (let x = 0; x < cols; x++) {
+      const z = heights[y * cols + x];
+      
+      const vx = (x * step) - W/2;
+      const vy = (y * step) - H/2;
+      
+      vertices.push(vx, z * zMult, vy);
+      uvs.push((x * step) / W, 1 - ((y * step) / H));
+    }
+  }
+
+  for (let y = 0; y < rows - 1; y++) {
+    for (let x = 0; x < cols - 1; x++) {
+      const a = y * cols + x;
+      const b = y * cols + (x + 1);
+      const c = (y + 1) * cols + x;
+      const d = (y + 1) * cols + (x + 1);
+      
+      indices.push(a, b, d);
+      indices.push(a, d, c);
+    }
+  }
+
+  const geometry = new THREE.BufferGeometry();
+  geometry.setIndex(indices);
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(vertices, 3));
+  geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  
+  // Texture
+  const texCanvas = document.createElement('canvas');
+  texCanvas.width = W; texCanvas.height = H;
+  texCanvas.getContext('2d').drawImage(rgbImg, 0, 0);
+  const texture = new THREE.CanvasTexture(texCanvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.minFilter = THREE.NearestFilter;
+  texture.magFilter = THREE.NearestFilter;
+
+  const material = new THREE.MeshStandardMaterial({
+    map: texture,
+    roughness: 0.8,
+    metalness: 0.1,
+    flatShading: true,
+    side: THREE.DoubleSide
+  });
+
+  mesh = new THREE.Mesh(geometry, material);
+  scene.add(mesh);
+
+  document.getElementById('status').innerText = `Built: ${cols}x${rows} grid`;
+}
+
+// --- Events ---
+document.getElementById('rgbFile').onchange = async (e) => { if(e.target.files[0]) rgbImg = await loadFile(e.target.files[0]); };
+document.getElementById('depthFile').onchange = async (e) => { if(e.target.files[0]) depthImg = await loadFile(e.target.files[0]); };
+document.getElementById('buildBtn').onclick = () => buildMesh();
+window.onresize = () => { renderer.setSize(window.innerWidth, window.innerHeight); camera.aspect = window.innerWidth/window.innerHeight; camera.updateProjectionMatrix(); };
+
+function animate() { requestAnimationFrame(animate); controls.update(); renderer.render(scene, camera); }
+animate();
+</script>
+</body>
+</html>
